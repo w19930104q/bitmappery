@@ -98,6 +98,7 @@ export default class LayerRenderer extends ZoomableSprite {
     protected _invertSelection: boolean;
     protected _toolType: ToolTypes;
     protected _pendingEffectsRender: boolean;
+    protected _effectsRenderUpdatePending = false;
     protected _unmaskedBitmap: HTMLCanvasElement | undefined; // a reference to the effected source w/out mask applied
     protected _draggingMask: Point | undefined;
     protected _pixelArt = false;
@@ -199,22 +200,43 @@ export default class LayerRenderer extends ZoomableSprite {
 
     cacheContent(): void {
         if ( this._pendingEffectsRender ) {
-            return; // debounced to only occur once before next render cycle
+            // The active pass started from an earlier Layer state. Mark the newest
+            // state dirty and run another pass after it settles so a later edit
+            // is not dropped while the first filter render is still in flight.
+            this._effectsRenderUpdatePending = true;
+            return;
         }
         this._pendingEffectsRender = true;
         this.canvas?.setLock( true );
         requestAnimationFrame( async () => {
-            const { status } = await renderLayerContent( this.layer );
-            if ( status !== "cancelled" ) {
-                this._pendingEffectsRender = false;
-                this.canvas?.setLock( false );
-            }
-            if ( status === "completed" && this.layer.visible ) {
-                this.invalidateBlendCache(); // now layer effects are cached, invalidate any existing blend cache
-                if ( !!this.canvas ) {
-                    createLayerThumbnail( this.layer, this.canvas.getActiveDocument(), true ); // Layer renderer updates the thumbnail
+            do {
+                this._effectsRenderUpdatePending = false;
+                const renderedLayer = this.layer;
+                const { status } = await renderLayerContent( renderedLayer );
+
+                if ( this._disposed ) {
+                    return;
                 }
-            }
+                if ( status === "cancelled" ) {
+                    // The cancelled pass belongs to another render request. If a
+                    // newer state was requested, start a fresh cycle for it.
+                    if ( this._effectsRenderUpdatePending ) {
+                        this._pendingEffectsRender = false;
+                        this.cacheContent();
+                    }
+                    return;
+                }
+
+                if ( status === "completed" && renderedLayer.visible ) {
+                    this.invalidateBlendCache(); // now layer effects are cached, invalidate any existing blend cache
+                    if ( !!this.canvas ) {
+                        createLayerThumbnail( renderedLayer, this.canvas.getActiveDocument(), true ); // Layer renderer updates the thumbnail
+                    }
+                }
+            } while ( this._effectsRenderUpdatePending );
+
+            this._pendingEffectsRender = false;
+            this.canvas?.setLock( false );
         });
     }
 

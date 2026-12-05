@@ -48,6 +48,8 @@ import wasmUrl from "@/wasm/bin/filters.wasm?url";
 
 const jobQueue: RenderJob[] = [];
 let UID = 0;
+const latestRenderRequests = new Map<string, number>();
+let renderRequestUID = 0;
 
 // Workers are spawned and terminated per job, but can be persisted
 // in case of frequently repeating actions on the same sources
@@ -82,6 +84,13 @@ export const renderLayerContent = async ( layer: Layer, useCaching = true ): Pro
     if ( !renderer || !layer.source ) {
         return completeTask( result, "cancelled" );
     }
+
+    // Rapid successive updates can resolve out of order. Only the newest request for
+    // a layer may update its cache and on-screen bitmap; older work can still finish
+    // its worker job but must not overwrite the result of a later state change.
+    const renderRequestId = ++renderRequestUID;
+    latestRenderRequests.set( layer.id, renderRequestId );
+    const isLatestRenderRequest = (): boolean => latestRenderRequests.get( layer.id ) === renderRequestId;
     // const DEBUG_PREFIX = `EFFECTS_RENDER for ${layer.id}, at:${result.start.toFixed( 2 )}`;
 
     let { width, height } = layer;
@@ -146,6 +155,13 @@ export const renderLayerContent = async ( layer: Layer, useCaching = true ): Pro
         } catch ( error: any ) {
             return completeTask( result, "errored", error ); // likely InvalidStateError
         }
+    }
+
+    // A newer request for this layer has started while this render was waiting
+    // for text/font or filter processing. Discard this render's side effects so
+    // an older result cannot land after the later parameter or filter toggle.
+    if ( !isLatestRenderRequest() ) {
+        return completeTask( result, "completed" );
     }
 
     // step 3. apply mask

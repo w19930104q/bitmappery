@@ -336,6 +336,79 @@ describe( "LayerRenderer", () => {
             expect( canvas.setLock ).toHaveBeenCalledTimes( 3 );
         });
 
+        it( "should render the latest layer state when updates arrive while a render is pending", async () => {
+            let resolvePendingRender: ( result: RenderResult ) => void = () => {};
+            const pendingRender = new Promise<RenderResult>( resolve => {
+                resolvePendingRender = resolve;
+            });
+            mockRenderLayerContent.mockImplementationOnce(() => pendingRender );
+
+            const originalLayer = renderer.layer;
+            renderer.cacheContent();
+            vi.runAllTimers(); // starts the pending render in the animation frame
+
+            const firstUpdatedLayer = {
+                ...originalLayer,
+                filters: FiltersFactory.create({ enabled: true, gamma: 0.2 }),
+            };
+            const latestLayer = {
+                ...originalLayer,
+                filters: FiltersFactory.create({ enabled: true, gamma: 0.8 }),
+            };
+
+            renderer.layer = firstUpdatedLayer;
+            renderer.cacheContent();
+            renderer.layer = latestLayer;
+            renderer.cacheContent();
+
+            // The in-flight pass remains the only render until it settles, but the
+            // repeated request marks the newest state as requiring a trailing pass.
+            expect( mockRenderLayerContent ).toHaveBeenCalledTimes( 1 );
+            expect( canvas.setLock ).toHaveBeenCalledTimes( 1 );
+
+            resolvePendingRender({ status: "completed", start: 0, end: 0, duration: 0 });
+            for ( let i = 0; i < 10; i++ ) {
+                await Promise.resolve();
+            }
+
+            expect( mockRenderLayerContent ).toHaveBeenCalledTimes( 2 );
+            expect( mockRenderLayerContent ).toHaveBeenLastCalledWith( latestLayer );
+            expect( renderer.layer ).toBe( latestLayer );
+            expect( canvas.setLock ).toHaveBeenLastCalledWith( false );
+        });
+
+        it( "should render the unfiltered layer after filters are disabled while a filtered render is pending", async () => {
+            let resolvePendingRender: ( result: RenderResult ) => void = () => {};
+            const pendingRender = new Promise<RenderResult>( resolve => {
+                resolvePendingRender = resolve;
+            });
+            mockRenderLayerContent.mockImplementationOnce(() => pendingRender );
+
+            const enabledLayer = {
+                ...renderer.layer,
+                filters: FiltersFactory.create({ enabled: true, gamma: 0.2 }),
+            };
+            const disabledLayer = {
+                ...enabledLayer,
+                filters: FiltersFactory.create({ enabled: false, gamma: 0.2 }),
+            };
+
+            renderer.layer = enabledLayer;
+            renderer.cacheContent();
+            vi.runAllTimers();
+
+            renderer.layer = disabledLayer;
+            renderer.cacheContent();
+
+            resolvePendingRender({ status: "completed", start: 0, end: 0, duration: 0 });
+            for ( let i = 0; i < 10; i++ ) {
+                await Promise.resolve();
+            }
+
+            expect( mockRenderLayerContent ).toHaveBeenLastCalledWith( disabledLayer );
+            expect( canvas.setLock ).toHaveBeenLastCalledWith( false );
+        });
+
         it( "should not request invalidation of the blend cache or thumbnail re-render on any render result state other than completed", async () => {
             const layerRenderer = createLayerRenderer( LayerFactory.create({
                 filters: FiltersFactory.create({ blendMode: BlendModes.DARKEN })

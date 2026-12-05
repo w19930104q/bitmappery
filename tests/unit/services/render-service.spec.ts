@@ -196,6 +196,77 @@ describe( "Render service", () => {
         });
     });
 
+    describe( "when rapid filter updates compete for the same Layer", () => {
+        function getMockRenderer( layer: Layer ): any {
+            return createRendererForLayer( createMockZoomableCanvas(), layer, false, false );
+        }
+
+        it( "should not let an older filtered render overwrite a newer render with filters disabled", async () => {
+            const layer = createLayer({ filters: activeFilterSettings });
+            let firstJob: FilterWorkerMessageData | undefined;
+
+            mockWorkerPostMessage.mockImplementationOnce(( data: FilterWorkerMessageData ) => {
+                firstJob = data;
+            });
+
+            const enabledRender = renderLayerContent( layer, true );
+            expect( mockWorkerPostMessage ).toHaveBeenCalledTimes( 1 );
+
+            const disabledLayer: Layer = {
+                ...layer,
+                filters: FiltersFactory.create({ enabled: false, gamma: activeFilterSettings.gamma }),
+            };
+            const disabledResult = await renderLayerContent( disabledLayer, true );
+            const renderer = getMockRenderer( layer );
+
+            expect( disabledResult.status ).toEqual( "completed" );
+            expect( renderer.setBitmap ).toHaveBeenCalledTimes( 1 );
+            const disabledBitmap = renderer.setBitmap.mock.calls[ 0 ][ 0 ];
+
+            mockWorkerResponse( firstJob!.id!, true );
+            const enabledResult = await enabledRender;
+
+            expect( enabledResult.status ).toEqual( "completed" );
+            expect( renderer.setBitmap ).toHaveBeenCalledTimes( 1 );
+            expect( renderer.setBitmap.mock.calls[ 0 ][ 0 ] ).toBe( disabledBitmap );
+        });
+
+        it( "should apply the newest filter parameters when an earlier render is superseded by a later update", async () => {
+            const layer = createLayer({ filters: activeFilterSettings });
+            let firstJob: FilterWorkerMessageData | undefined;
+
+            mockWorkerPostMessage.mockImplementationOnce(( data: FilterWorkerMessageData ) => {
+                firstJob = data;
+            });
+
+            const firstRender = renderLayerContent( layer, true );
+            const updatedLayer: Layer = {
+                ...layer,
+                filters: FiltersFactory.create({ enabled: true, gamma: 1 }),
+            };
+            const secondRender = renderLayerContent( updatedLayer, true );
+
+            expect( mockWorkerPostMessage ).toHaveBeenCalledTimes( 1 );
+
+            let newestJob: FilterWorkerMessageData | undefined;
+            mockWorkerPostMessage.mockImplementation(( data: FilterWorkerMessageData ) => {
+                newestJob = data;
+                mockWorkerResponse( data.id, true );
+            });
+
+            mockWorkerResponse( firstJob!.id!, true );
+            await firstRender;
+
+            vi.runAllTimers(); // starts the coalesced newest filter job
+            const secondResult = await secondRender;
+            const renderer = getMockRenderer( layer );
+
+            expect( secondResult.status ).toEqual( "completed" );
+            expect( newestJob?.filters?.gamma ).toEqual( 1 );
+            expect( renderer.setBitmap ).toHaveBeenCalledTimes( 1 );
+        });
+    });
+
     describe( "when using persisted Workers per Layer", () => {
         let layer1: Layer;
         let workerId: string;
