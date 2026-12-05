@@ -4,6 +4,8 @@ mockZCanvas();
 
 import DocumentFactory from "@/model/factories/document-factory";
 import LayerFactory from "@/model/factories/layer-factory";
+import { createGroupSnapshot } from "@/utils/document-util";
+import { resizeImage } from "@/utils/canvas-util";
 import {
     createGroupTile,
     hasTile,
@@ -24,6 +26,9 @@ vi.mock( "@/utils/canvas-util", async ( importOriginal ) => ({
     resizeImage: vi.fn().mockResolvedValue({ mock: "thumb" }),
 }));
 
+const mockedCreateGroupSnapshot = vi.mocked( createGroupSnapshot );
+const mockedResizeImage = vi.mocked( resizeImage );
+
 describe( "Tile cache", () => {
     const layers = [
         LayerFactory.create({ rel: { id: 0, type: "tile" }}),
@@ -37,6 +42,7 @@ describe( "Tile cache", () => {
 
     afterEach(() => {
         flushTileCache();
+        vi.clearAllMocks();
     });
 
     describe( "when subscribing to updates of the cache", () => {
@@ -67,6 +73,88 @@ describe( "Tile cache", () => {
             await createGroupTile( 0, activeDocument );
             
             expect( updateFn ).not.toHaveBeenCalled();
+        });
+
+        it( "should ignore an earlier snapshot when a newer request for the same group is active", async () => {
+            const groupLayers = [
+                LayerFactory.create({ rel: { id: 0, type: "tile" }}),
+                LayerFactory.create({ rel: { id: 0, type: "tile" }}),
+            ];
+            const document = DocumentFactory.create({
+                layers: groupLayers,
+                type: "timeline",
+            });
+            let resolveFirstSnapshot!: ( canvas: unknown ) => void;
+            const firstSnapshot = new Promise( resolve => {
+                resolveFirstSnapshot = resolve;
+            });
+            let resolveSecondSnapshot!: ( canvas: unknown ) => void;
+            const secondSnapshot = new Promise( resolve => {
+                resolveSecondSnapshot = resolve;
+            });
+
+            mockedCreateGroupSnapshot
+                .mockImplementationOnce(() => firstSnapshot as Promise<HTMLCanvasElement>)
+                .mockImplementationOnce(() => secondSnapshot as Promise<HTMLCanvasElement>);
+
+            const firstRequest = createGroupTile( 0, document );
+            await Promise.resolve();
+
+            document.layers.reverse();
+            const secondRequest = createGroupTile( 0, document );
+            await Promise.resolve();
+
+            resolveFirstSnapshot({ mock: "old-canvas" });
+            await firstRequest;
+
+            expect( getTileForGroup( 0 )).toBeUndefined();
+            expect( updateFn ).not.toHaveBeenCalled();
+            expect( mockedResizeImage ).not.toHaveBeenCalled();
+
+            resolveSecondSnapshot({ mock: "new-canvas" });
+            await secondRequest;
+
+            expect( getTileForGroup( 0 )).toEqual({
+                source: { mock: "new-canvas" },
+                thumb: { mock: "thumb" },
+            });
+            expect( updateFn ).toHaveBeenCalledOnce();
+        });
+
+        it( "should ignore an earlier resized tile when a newer request for the same group is active", async () => {
+            let resolveFirstThumbnail!: ( canvas: unknown ) => void;
+            const firstThumbnail = new Promise( resolve => {
+                resolveFirstThumbnail = resolve;
+            });
+            let resolveSecondThumbnail!: ( canvas: unknown ) => void;
+            const secondThumbnail = new Promise( resolve => {
+                resolveSecondThumbnail = resolve;
+            });
+
+            mockedResizeImage
+                .mockImplementationOnce(() => firstThumbnail as Promise<HTMLCanvasElement>)
+                .mockImplementationOnce(() => secondThumbnail as Promise<HTMLCanvasElement>);
+
+            const firstRequest = createGroupTile( 0, activeDocument );
+            await Promise.resolve();
+
+            const secondRequest = createGroupTile( 0, activeDocument );
+            await Promise.resolve();
+
+            resolveFirstThumbnail({ mock: "old-thumb" });
+            await firstRequest;
+
+            expect( getTileForGroup( 0 )).toBeUndefined();
+            expect( updateFn ).not.toHaveBeenCalled();
+
+            resolveSecondThumbnail({ mock: "new-thumb" });
+            await secondRequest;
+
+            expect( getTileForGroup( 0 )).toEqual({
+                source: { mock: "canvas" },
+                thumb: { mock: "new-thumb" },
+            });
+            expect( updateFn ).toHaveBeenCalledOnce();
         });
     });
 

@@ -4,6 +4,8 @@ mockZCanvas();
 
 import DocumentFactory from "@/model/factories/document-factory";
 import LayerFactory from "@/model/factories/layer-factory";
+import { createLayerSnapshot } from "@/utils/document-util";
+import { resizeImage } from "@/utils/canvas-util";
 import {
     ENQUEUE_TIMEOUT,
     createLayerThumbnail,
@@ -30,6 +32,9 @@ vi.mock( "@/utils/canvas-util", async ( importOriginal ) => ({
     resizeImage: vi.fn().mockResolvedValue( {} ),
 }));
 
+const mockedCreateLayerSnapshot = vi.mocked( createLayerSnapshot );
+const mockedResizeImage = vi.mocked( resizeImage );
+
 describe( "Thumbnail cache", () => {
     const layer = LayerFactory.create();
     const document = DocumentFactory.create();
@@ -45,6 +50,7 @@ describe( "Thumbnail cache", () => {
         setEnabled( false );
         setPaused( false );
         vi.useRealTimers();
+        vi.clearAllMocks();
     });
 
     describe( "when toggling the enabled state of the cache", () => {
@@ -144,6 +150,81 @@ describe( "Thumbnail cache", () => {
             await flushPromises();
 
             expect( updateFn ).not.toHaveBeenCalled();
+        });
+
+        it( "should ignore an earlier thumbnail when a newer request for the same Layer is active", async () => {
+            const layerDef = LayerFactory.create();
+            let resolveFirstSnapshot!: ( canvas: unknown ) => void;
+            const firstSnapshot = new Promise( resolve => {
+                resolveFirstSnapshot = resolve;
+            });
+            let resolveSecondSnapshot!: ( canvas: unknown ) => void;
+            const secondSnapshot = new Promise( resolve => {
+                resolveSecondSnapshot = resolve;
+            });
+
+            mockedCreateLayerSnapshot
+                .mockImplementationOnce(() => firstSnapshot as Promise<HTMLCanvasElement>)
+                .mockImplementationOnce(() => secondSnapshot as Promise<HTMLCanvasElement>);
+
+            await createLayerThumbnail( layerDef, document, true );
+            vi.advanceTimersByTime( 0 );
+            await flushPromises();
+
+            await createLayerThumbnail( layerDef, document, true );
+            vi.advanceTimersByTime( ENQUEUE_TIMEOUT );
+            await flushPromises();
+
+            resolveFirstSnapshot({ mock: "old-canvas" });
+            await flushPromises();
+
+            expect( updateFn ).not.toHaveBeenCalled();
+            expect( getThumbnailForLayer( layerDef.id )).toEqual( TRANSPARENT_IMAGE );
+
+            resolveSecondSnapshot({ mock: "new-canvas" });
+            await flushPromises();
+
+            expect( updateFn ).toHaveBeenCalledOnce();
+            expect( updateFn ).toHaveBeenCalledWith( layerDef.id, "data:image/png;base64," );
+            expect( getThumbnailForLayer( layerDef.id )).toEqual( "data:image/png;base64," );
+            expect( mockedResizeImage ).toHaveBeenCalledOnce();
+        });
+
+        it( "should ignore an earlier resized thumbnail when a newer request for the same Layer is active", async () => {
+            const layerDef = LayerFactory.create();
+            let resolveFirstThumbnail!: ( canvas: unknown ) => void;
+            const firstThumbnail = new Promise( resolve => {
+                resolveFirstThumbnail = resolve;
+            });
+            let resolveSecondThumbnail!: ( canvas: unknown ) => void;
+            const secondThumbnail = new Promise( resolve => {
+                resolveSecondThumbnail = resolve;
+            });
+
+            mockedResizeImage
+                .mockImplementationOnce(() => firstThumbnail as Promise<HTMLCanvasElement>)
+                .mockImplementationOnce(() => secondThumbnail as Promise<HTMLCanvasElement>);
+
+            await createLayerThumbnail( layerDef, document, true );
+            vi.advanceTimersByTime( 0 );
+            await flushPromises();
+
+            await createLayerThumbnail( layerDef, document, true );
+            vi.advanceTimersByTime( ENQUEUE_TIMEOUT );
+            await flushPromises();
+
+            resolveFirstThumbnail({ mock: "old-thumb" });
+            await flushPromises();
+
+            expect( updateFn ).not.toHaveBeenCalled();
+            expect( getThumbnailForLayer( layerDef.id )).toEqual( TRANSPARENT_IMAGE );
+
+            resolveSecondThumbnail({ mock: "new-thumb" });
+            await flushPromises();
+
+            expect( updateFn ).toHaveBeenCalledOnce();
+            expect( getThumbnailForLayer( layerDef.id )).toEqual( "data:image/png;base64," );
+            expect( mockedResizeImage ).toHaveBeenCalledTimes( 2 );
         });
 
         it( "should immediately cache pending jobs for other layers when a new layer is requested", async () => {

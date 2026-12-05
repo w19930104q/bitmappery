@@ -39,6 +39,7 @@ type LayerDef = {
 
 const thumbnailCache = new Map<string, Thumbnail>;
 const renderQueue = new Map<string, LayerDef>();
+const renderQueueTokens = new Map<string, symbol>();
 let timeout: ReturnType<typeof setTimeout>;
 let enabled = false;
 let paused = false;
@@ -68,6 +69,7 @@ export const setEnabled = ( value: boolean ): void => {
         flushThumbnailCache();
         clearTimeout( timeout );
         renderQueue.clear();
+        renderQueueTokens.clear();
     }
 };
 
@@ -95,6 +97,8 @@ export const createLayerThumbnail = async ( layer: Layer, document: Document, fo
     } else if ( !force ) {
         return; // keep existing data
     }
+    const queueToken = Symbol();
+    renderQueueTokens.set( layer.id, queueToken );
     
     if ( renderQueue.has( layer.id )) {
         renderQueue.set( layer.id, { layer, document }); // update layer ref
@@ -121,11 +125,13 @@ export const rebuildAllThumbnails = async ( activeDocument: Document ): Promise<
 export const flushThumbnailForLayer = ( layer: Layer ): void => {
     // console.info( "flushing thumbnail for layer " + layer.id );
     thumbnailCache.delete( layer.id );
+    renderQueueTokens.delete( layer.id );
 };
 
 export const flushThumbnailCache = (): void => {
     // console.info( "flushing thumbnail cache" );
     thumbnailCache.clear();
+    renderQueueTokens.clear();
 };
 
 /* internal methods */
@@ -138,14 +144,17 @@ async function processQueue(): Promise<void> {
 
     for ( const layerId of layerIds ) {
         const layerDef = renderQueue.get( layerId );
+        const queueToken = renderQueueTokens.get( layerId );
         renderQueue.delete( layerId );
 
-        if ( !layerDef ) {
+        if ( !layerDef || !queueToken ) {
+            renderQueueTokens.delete( layerId );
             continue;
         }
         
         const thumbData = thumbnailCache.get( layerId );
         if ( thumbData === undefined ) {
+            renderQueueTokens.delete( layerId );
             continue;
         }
         const width = THUMB_WIDTH * getPixelRatio();
@@ -154,10 +163,16 @@ async function processQueue(): Promise<void> {
         // console.info( "creating thumbnail for layer " + layer.id);
 
         const snapshot = await createLayerSnapshot( layerDef.layer, layerDef.document, true );
+        if ( renderQueueTokens.get( layerId ) !== queueToken ) {
+            continue;
+        }
 
-        thumbData.source = imageToBase64(
-            await resizeImage( snapshot, width, height ), width, height, true
-        );
+        const resizedImage = await resizeImage( snapshot, width, height );
+        if ( renderQueueTokens.get( layerId ) !== queueToken ) {
+            continue;
+        }
+        thumbData.source = imageToBase64( resizedImage, width, height, true );
+        renderQueueTokens.delete( layerId );
         broadcastUpdate( layerId );
         await smartExec.waitWhenBusy();
     }

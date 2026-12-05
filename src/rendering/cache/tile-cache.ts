@@ -34,6 +34,7 @@ export type Tile = {
     thumb: HTMLCanvasElement;
 };
 const tileCache = new Map<RelId, Tile>;
+const activeRequests = new Map<RelId, symbol>;
 
 type SubscriberCallback = ( id: RelId, data: Tile ) => void;
 const subscribers = new Map<string, SubscriberCallback>;
@@ -54,12 +55,21 @@ export const createGroupTile = async ( id: RelId, activeDocument?: Document ): P
         return;
     }
     // console.info( `creating tile for group ${id}` );
+    const requestToken = Symbol();
+    activeRequests.set( id, requestToken );
+    const isCurrentRequest = (): boolean => activeRequests.get( id ) === requestToken;
 
     const snapshot = await createGroupSnapshot( activeDocument, id );
+    if ( !isCurrentRequest()) {
+        return;
+    }
     const thumbSize = scaleToFixedHeight( snapshot.width, snapshot.height, THUMB_HEIGHT * getPixelRatio());
     const thumb = await resizeImage(
         snapshot, thumbSize.width, thumbSize.height,
     );
+    if ( !isCurrentRequest()) {
+        return;
+    }
     const tile = {
         source: snapshot,
         thumb, 
@@ -87,9 +97,11 @@ export const rebuildAllTiles = async ( activeDocument: Document ): Promise<void[
 export const flushTileForGroup = ( id: RelId ): void => {
     // console.info( `flushing tile for group ${id}` );
     tileCache.delete( id );
+    activeRequests.delete( id );
 };
 
 export const flushTileCache = (): void => {
     // console.info( "flushing tile cache" );
     tileCache.clear();
+    activeRequests.clear();
 };
