@@ -20,10 +20,16 @@
  * IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
  * CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
-import { blobToResource, disposeResource } from "@/utils/resource-manager";
+import { blobToResource } from "@/utils/resource-manager";
 
-self.addEventListener( "message", ( event: MessageEvent ): void => {
-    const { cmd, file }: { cmd: string, file: File } = event.data;
+type LoadImageMessage = {
+    cmd: "loadImageFile";
+    id: number;
+    file: File;
+};
+
+self.addEventListener( "message", ( event: MessageEvent<LoadImageMessage> ): void => {
+    const { cmd, id, file } = event.data;
     switch ( cmd ) {
         default:
             return;
@@ -35,6 +41,7 @@ self.addEventListener( "message", ( event: MessageEvent ): void => {
                     const { width, height } = result;
                     self.postMessage({
                         cmd: "loadComplete",
+                        id,
                         file: file.name,
                         blobUrl,
                         width,
@@ -42,10 +49,11 @@ self.addEventListener( "message", ( event: MessageEvent ): void => {
                     });
                 })
                 .catch( error => {
-                    disposeResource( blobUrl ); // deallocate as file will be useless
                     self.postMessage({
                         cmd: "loadError",
+                        id,
                         file: file.name,
+                        blobUrl,
                         error
                     });
                 });

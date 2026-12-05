@@ -25,11 +25,16 @@ import { blobToResource, disposeResource } from "@/utils/resource-manager";
 import FileToResourceWorker from "@/workers/image-file-to-resource.worker?worker";
 
 type ImageLoadRequest = {
+    id: number;
     name: string;
+    blobUrl?: string;
+    result?: SizedResource;
+    error?: Error;
     success: ( data: SizedResource ) => void;
-    error: ( fileName: string, error: Error ) => void;
+    failure: ( error: Error ) => void;
 };
 const imageLoadQueue: ImageLoadRequest[] = [];
+let nextRequestId = 0;
 
 export type SizedResource = {
     source: string; // Blob/remote URL
@@ -37,6 +42,24 @@ export type SizedResource = {
 };
 
 type FileLoadCallback = ( file: File, data: SizedResource ) => void;
+
+type WorkerSuccessMessage = {
+    cmd: "loadComplete";
+    id: number;
+    blobUrl: string;
+    width: number;
+    height: number;
+};
+
+type WorkerErrorMessage = {
+    cmd: "loadError";
+    id: number;
+    file?: string;
+    blobUrl?: string;
+    error?: Error;
+};
+
+type WorkerMessage = WorkerSuccessMessage | WorkerErrorMessage;
 
 /**
  * We can use a Worker to load the files to bitmaps so we can retrieve
@@ -55,8 +78,9 @@ const getWorker = (): Worker => {
 };
 
 /**
- * Load a list of Image files in series in a way that ensures the main execution
- * stack won't be flooded with heavy operations.
+ * Load a list of image files while preserving their request order for callbacks.
+ * The Worker can decode the files concurrently, but completed results are released
+ * to the main execution stack in order.
  * Each File will generate a Blob URL pointing to the resource and contain
  * a size description in the form of image width and height.
  *
@@ -64,7 +88,7 @@ const getWorker = (): Worker => {
  * @param {FileLoadCallback} callback to execute for each loaded file
  */
 export const loadImageFiles = ( fileList: File[], callback: FileLoadCallback ): Promise<void[]> => {
-    const promises = [];
+    const promises: Promise<void>[] = [];
     for ( let i = 0; i < fileList.length; ++i ) {
         const file = fileList[ i ];
         promises.push( loadFile( file, callback ));
@@ -75,53 +99,101 @@ export const loadImageFiles = ( fileList: File[], callback: FileLoadCallback ): 
 /* internal methods */
 
 function loadFile( file: File, callback: FileLoadCallback ): Promise<void> {
+    const request = createRequest( file, callback );
     const worker = getWorker();
     if ( worker ) {
-        return new Promise(( resolve, reject ) => {
-            imageLoadQueue.push({
-                name: file.name,
-                success: ( data: SizedResource ) => {
-                    callback( file, data );
-                    resolve();
-                },
-                error: reject,
-            });
-            worker.postMessage({ cmd: "loadImageFile", file });
-        });
+        worker.postMessage({ cmd: "loadImageFile", id: request.id, file });
+        return request.promise;
     } else {
         // TODO eventually this can be removed (all should be using Worker)
         // there is duplicate loadImage() here and in image-to-document-manager
-        return new Promise( async ( resolve, reject ) => {
+        return ( async () => {
             let source;
             try {
                 source = blobToResource( file );
                 const { size } = await loader.loadImage( source );
-                callback( file, { source, size });
-                resolve();
-            } catch {
+                resolveRequest( request.id, { source, size });
+            } catch ( error ) {
                 disposeResource( source );
-                reject();
+                rejectRequest( request.id, file.name, toError( error ), source );
             }
+        })();
+    }
+}
+
+function handleWorkerMessage({ data }: MessageEvent<WorkerMessage> ): void {
+    if ( data.cmd === "loadComplete" ) {
+        resolveRequest( data.id, {
+            source: data.blobUrl,
+            size: { width: data.width, height: data.height },
         });
+    } else {
+        rejectRequest( data.id, data.file, data.error, data.blobUrl );
     }
 }
 
-function handleWorkerMessage({ data }: MessageEvent ): void {
-    const fileQueueObj = getFileFromQueue( data?.file );
-    if ( data?.cmd === "loadComplete" ) {
-        const { blobUrl, width, height }: { blobUrl: string, width: number, height: number } = data;
-        fileQueueObj?.success({ source: blobUrl, size: { width, height } });
+function createRequest( file: File, callback: FileLoadCallback ): ImageLoadRequest & { promise: Promise<void> } {
+    const id = ++nextRequestId;
+    const request = {
+        id,
+        name: file.name,
+        success: undefined as ( data: SizedResource ) => void,
+        failure: undefined as ( error: Error ) => void,
+        promise: undefined as Promise<void>,
+    };
+    request.promise = new Promise(( resolve, reject ) => {
+        request.success = ( data: SizedResource ) => {
+            callback( file, data );
+            resolve();
+        };
+        request.failure = ( error: Error ) => reject( error );
+    });
+    imageLoadQueue.push( request );
+    return request;
+}
+
+function resolveRequest( id: number, data: SizedResource ): void {
+    const request = findRequest( id );
+    if ( !request ) {
+        return;
     }
-    if ( data?.cmd === "loadError" ) {
-        fileQueueObj?.error( data.file, data?.error );
+    request.result = data;
+    request.blobUrl = data.source;
+    processReadyRequests();
+}
+
+function rejectRequest( id: number, fileName: string, error: Error, blobUrl?: string ): void {
+    const request = findRequest( id );
+    if ( !request ) {
+        return;
+    }
+    request.blobUrl = blobUrl;
+    request.error = error || new Error( `Unable to load ${fileName || request.name}` );
+    processReadyRequests();
+}
+
+function findRequest( id: number ): ImageLoadRequest | undefined {
+    return imageLoadQueue.find(({ id: requestId }) => requestId === id );
+}
+
+function processReadyRequests(): void {
+    while ( imageLoadQueue.length > 0 ) {
+        const [ request ] = imageLoadQueue;
+        if ( request.result === undefined && request.error === undefined ) {
+            return;
+        }
+        imageLoadQueue.shift();
+        if ( request.result ) {
+            request.success( request.result );
+        } else {
+            if ( request.blobUrl ) {
+                disposeResource( request.blobUrl );
+            }
+            request.failure( request.error );
+        }
     }
 }
 
-function getFileFromQueue( fileName: string ): ImageLoadRequest | undefined {
-    const fileQueueObj = imageLoadQueue.find(({ name }) => name === fileName );
-    if ( !fileQueueObj ) {
-        return undefined;
-    }
-    imageLoadQueue.splice( imageLoadQueue.indexOf( fileQueueObj ), 1 );
-    return fileQueueObj;
+function toError( error: unknown ): Error {
+    return error instanceof Error ? error : new Error( String( error ));
 }
