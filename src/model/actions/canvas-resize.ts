@@ -26,6 +26,9 @@ import type { Layer } from "@/model/types/layer";
 import { enqueueState } from "@/model/factories/history-state-factory";
 import { getRendererForLayer } from "@/model/factories/renderer-factory";
 import type { BitMapperyState } from "@/store";
+import { clone } from "@/utils/object-util";
+import { syncSelection, translateSelection } from "@/utils/selection-util";
+import type { Selection } from "@/model/types/selection";
 
 type LayerOffsetDef = {
     id: string;
@@ -42,10 +45,13 @@ export const resizeCanvas = (
 
     const orgDocWidth  = activeDocument.width;
     const orgDocHeight = activeDocument.height;
+    const originalSelection = clone<Selection>( activeDocument.activeSelection ?? [] );
+    const hasActiveSelection = originalSelection.length > 0;
+    const translatedSelection = translateSelection( originalSelection, deltaX, deltaY );
 
     activeDocument.layers.forEach(({ id, left, top }) => {
         orgLayerOffsets.push({ id, left, top });
-        newLayerOffsets.push({ id, left: left + deltaX, top: deltaY });
+        newLayerOffsets.push({ id, left: left + deltaX, top: top + deltaY });
     });
 
     const updateOffsets = ( layers: Layer[], offsetList: LayerOffsetDef[] ): void => {
@@ -66,6 +72,10 @@ export const resizeCanvas = (
             }
         });
         store.commit( "setActiveDocumentSize", { width, height });
+        if ( hasActiveSelection ) {
+            store.commit( "setActiveSelection", translatedSelection );
+            syncSelection( store );
+        }
     };
     commit();
     
@@ -80,6 +90,10 @@ export const resizeCanvas = (
                 }
             });
             store.commit( "setActiveDocumentSize", { width: orgDocWidth, height: orgDocHeight });
+            if ( hasActiveSelection ) {
+                store.commit( "setActiveSelection", originalSelection );
+                syncSelection( store );
+            }
         },
         redo: commit,
     });

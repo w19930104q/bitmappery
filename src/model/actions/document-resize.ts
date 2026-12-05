@@ -28,6 +28,9 @@ import { type Unit } from "@/definitions/document-presets";
 import { enqueueState } from "@/model/factories/history-state-factory";
 import { type BitMapperyState } from "@/store";
 import { cloneLayers, restoreFromClone } from "@/utils/document-util";
+import { clone } from "@/utils/object-util";
+import { scaleSelectionAxes, syncSelection } from "@/utils/selection-util";
+import type { Selection } from "@/model/types/selection";
 
 type Dimensions = Size & { dpi: number, unit: Unit }
 
@@ -35,13 +38,24 @@ export const resizeDocument = async ( store: Store<BitMapperyState>, activeDocum
     const originalWidth  = activeDocument.width;
     const originalHeight = activeDocument.height;
     const originalMeta   = { ...activeDocument.meta };
+    const originalSelection = clone<Selection>( activeDocument.activeSelection ?? [] );
 
     const { width, height } = dimensions;
     const scaleX = width  / originalWidth;
     const scaleY = height / originalHeight;
+    const hasActiveSelection = originalSelection.length > 0;
+    const resizedSelection = scaleSelectionAxes( originalSelection, scaleX, scaleY );
 
     const { commit } = store;
     const orgContent = cloneLayers( activeDocument );
+
+    const applySelection = ( selection: Selection ): void => {
+        if ( !hasActiveSelection ) {
+            return;
+        }
+        commit( "setActiveSelection", selection );
+        syncSelection( store );
+    };
 
     const fn = async (): Promise<void> => {
         await commit( "resizeActiveDocumentContent", { scaleX, scaleY });
@@ -51,6 +65,7 @@ export const resizeDocument = async ( store: Store<BitMapperyState>, activeDocum
             unit: dimensions.unit
         });
         commit( "setActiveDocumentSize", { width: Math.round( width ), height: Math.round( height ) });
+        applySelection( resizedSelection );
     };
 
     enqueueState( "resizeDocument", {
@@ -58,6 +73,7 @@ export const resizeDocument = async ( store: Store<BitMapperyState>, activeDocum
             restoreFromClone( activeDocument, orgContent );
             commit( "updateMeta", originalMeta );
             commit( "setActiveDocumentSize", { width: originalWidth, height: originalHeight });
+            applySelection( originalSelection );
         },
         redo: fn,
     });

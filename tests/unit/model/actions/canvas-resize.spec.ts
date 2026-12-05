@@ -10,6 +10,7 @@ import { createRendererForLayer, flushRendererCache } from "@/model/factories/re
 import type LayerRenderer from "@/rendering/actors/layer-renderer";
 import { type BitMapperyState } from "@/store";
 import { resizeCanvas } from "@/model/actions/canvas-resize";
+import type { Selection } from "@/model/types/selection";
 
 const mockEnqueueState = vi.fn();
 vi.mock( "@/model/factories/history-state-factory", () => ({
@@ -120,5 +121,52 @@ describe( "canvas resize action", () => {
 
         expect( store.commit ).toHaveBeenCalledTimes( 3 );
         expect( store.commit ).toHaveBeenNthCalledWith( 3, "setActiveDocumentSize", { width: 200, height: 150 });
+    });
+
+    it( "should move the active Selection with the content alignment offset and restore it on undo", () => {
+        const selectionDocument = DocumentFactory.create({
+            width: 400,
+            height: 300,
+            layers: [
+                LayerFactory.create({ left: 0, top: 0, width: 400, height: 300 }),
+                LayerFactory.create({ left: 100, top: 100, width: 200, height: 200 }),
+            ],
+        });
+        const originalSelection: Selection = [[
+            { x: 100, y: 80 },
+            { x: 300, y: 80 },
+            { x: 300, y: 220 },
+            { x: 100, y: 220 },
+            { x: 100, y: 80 },
+        ]];
+        const translatedSelection: Selection = [[
+            { x: 50, y: 30 },
+            { x: 250, y: 30 },
+            { x: 250, y: 170 },
+            { x: 50, y: 170 },
+            { x: 50, y: 30 },
+        ]];
+
+        selectionDocument.activeSelection = originalSelection;
+
+        resizeCanvas( store, selectionDocument, 200, 150, -50, -50 );
+
+        expect( selectionDocument.layers[ 1 ].left ).toBe( 50 );
+        expect( selectionDocument.layers[ 1 ].top ).toBe( 50 );
+        expect( store.commit ).toHaveBeenCalledWith( "setActiveSelection", translatedSelection );
+
+        const { undo, redo } = mockEnqueueState.mock.calls[ 0 ][ 1 ];
+
+        undo();
+
+        expect( selectionDocument.layers[ 1 ].left ).toBe( 100 );
+        expect( selectionDocument.layers[ 1 ].top ).toBe( 100 );
+        expect( store.commit ).toHaveBeenLastCalledWith( "setActiveSelection", originalSelection );
+
+        redo();
+
+        expect( selectionDocument.layers[ 1 ].left ).toBe( 50 );
+        expect( selectionDocument.layers[ 1 ].top ).toBe( 50 );
+        expect( store.commit ).toHaveBeenLastCalledWith( "setActiveSelection", translatedSelection );
     });
 });

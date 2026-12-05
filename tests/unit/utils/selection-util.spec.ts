@@ -3,10 +3,30 @@ import { createMockSelection, createStore, createMockZoomableCanvas, mockZCanvas
 
 mockZCanvas();
 
+const canvasServiceMocks = vi.hoisted(() => ({
+    setInteractionSelection: vi.fn(),
+}));
+
+vi.mock( "@/services/canvas-service", () => ({
+    getCanvasInstance: () => ({
+        interactionPane: {
+            setSelection: canvasServiceMocks.setInteractionSelection,
+        },
+    }),
+}));
+
 import DocumentFactory from "@/model/factories/document-factory";
 import LayerFactory from "@/model/factories/layer-factory";
 import { createRendererForLayer, flushRendererCache } from "@/model/factories/renderer-factory";
-import { getLastShape, roundSelection, scaleSelection, selectionToRectangle, syncSelection } from "@/utils/selection-util";
+import {
+    getLastShape,
+    roundSelection,
+    scaleSelection,
+    scaleSelectionAxes,
+    selectionToRectangle,
+    syncSelection,
+    translateSelection,
+} from "@/utils/selection-util";
 
 describe( "Selection utilities", () => {
     const selection = [
@@ -25,6 +45,7 @@ describe( "Selection utilities", () => {
 
     afterEach(() => {
         flushRendererCache();
+        canvasServiceMocks.setInteractionSelection.mockClear();
     });
 
     describe( "when calculating the bounding box rectangle for a selection", () => {
@@ -81,6 +102,42 @@ describe( "Selection utilities", () => {
         ]);
     });
 
+    it( "should scale selection coordinates from the document origin on independent axes", () => {
+        const rectangularSelection = [[
+            { x: 10, y: 20 },
+            { x: 110, y: 20 },
+            { x: 110, y: 120 },
+            { x: 10, y: 120 },
+            { x: 10, y: 20 },
+        ]];
+
+        expect( scaleSelectionAxes( rectangularSelection, 0.5, 0.25 )).toEqual([[
+            { x: 5, y: 5 },
+            { x: 55, y: 5 },
+            { x: 55, y: 30 },
+            { x: 5, y: 30 },
+            { x: 5, y: 5 },
+        ]]);
+    });
+
+    it( "should translate all selection coordinates by the Canvas alignment offset", () => {
+        const rectangularSelection = [[
+            { x: 100, y: 80 },
+            { x: 300, y: 80 },
+            { x: 300, y: 220 },
+            { x: 100, y: 220 },
+            { x: 100, y: 80 },
+        ]];
+
+        expect( translateSelection( rectangularSelection, -100, -75 )).toEqual([[
+            { x: 0, y: 5 },
+            { x: 200, y: 5 },
+            { x: 200, y: 145 },
+            { x: 0, y: 145 },
+            { x: 0, y: 5 },
+        ]]);
+    });
+
     it( "should be able to retrieve the last shape in the selection", () => {
         expect( getLastShape( selection )).toEqual( selection.at( -1 ));
     });
@@ -100,5 +157,8 @@ describe( "Selection utilities", () => {
         syncSelection( store );
 
         expect( setSelectionSpy ).toHaveBeenCalledWith( store.getters.activeDocument );
+        expect( canvasServiceMocks.setInteractionSelection ).toHaveBeenCalledWith(
+            store.getters.activeDocument.activeSelection
+        );
     });
 });

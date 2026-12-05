@@ -7,6 +7,7 @@ mockZCanvas();
 import DocumentFactory from "@/model/factories/document-factory";
 import { type BitMapperyState } from "@/store";
 import { resizeDocument } from "@/model/actions/document-resize";
+import type { Selection } from "@/model/types/selection";
 
 const mockEnqueueState = vi.fn();
 vi.mock( "@/model/factories/history-state-factory", () => ({
@@ -102,5 +103,47 @@ describe( "resize Document action", () => {
             unit: "in",
         })
         expect( store.commit ).toHaveBeenCalledWith( "setActiveDocumentSize", { width: 200, height: 200 });
+    });
+
+    it( "should move the active Selection with non-uniform Document resize and restore it on undo", async () => {
+        const originalSelection: Selection = [[
+            { x: 40, y: 20 },
+            { x: 200, y: 20 },
+            { x: 200, y: 180 },
+            { x: 40, y: 180 },
+            { x: 40, y: 20 },
+        ]];
+        const resizedSelection: Selection = [[
+            { x: 20, y: 5 },
+            { x: 100, y: 5 },
+            { x: 100, y: 45 },
+            { x: 20, y: 45 },
+            { x: 20, y: 5 },
+        ]];
+
+        document.activeSelection = originalSelection;
+
+        await resizeDocument( store, document, { width: 200, height: 100, dpi: 150, unit: "in" });
+
+        expect( store.commit ).toHaveBeenCalledWith( "resizeActiveDocumentContent", { scaleX: 0.5, scaleY: 0.25 });
+        expect( store.commit ).toHaveBeenCalledWith( "setActiveSelection", resizedSelection );
+
+        const { undo, redo } = mockEnqueueState.mock.calls[ 0 ][ 1 ];
+
+        vi.resetAllMocks();
+        await undo();
+
+        expect( mockRestoreFromClone ).toHaveBeenCalledWith( document, MOCK_CLONED_CONTENT );
+        expect( store.commit ).toHaveBeenCalledWith( "setActiveDocumentSize", { width: 400, height: 400 });
+        expect( store.commit ).toHaveBeenCalledWith( "setActiveSelection", originalSelection );
+
+        vi.resetAllMocks();
+        await redo();
+
+        expect( store.commit ).toHaveBeenCalledWith( "resizeActiveDocumentContent", { scaleX: 0.5, scaleY: 0.25 });
+        expect( store.commit ).toHaveBeenCalledWith( "setActiveDocumentSize", { width: 200, height: 100 });
+        expect( store.commit ).toHaveBeenCalledWith( "setActiveSelection", resizedSelection );
+
+        document.activeSelection = [];
     });
 });

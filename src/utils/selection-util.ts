@@ -25,7 +25,9 @@ import { type Rectangle } from "zcanvas";
 import { type Shape, Selection } from "@/model/types/selection";
 import { getRendererForLayer } from "@/model/factories/renderer-factory";
 import { type BitMapperyState } from "@/store";
+import { getCanvasInstance } from "@/services/canvas-service";
 import { shapeToRectangle, roundShape, scaleShape } from "@/utils/shape-util";
+import { translatePoints } from "@/math/point-math";
 
 export const selectionToRectangle = ( selection: Selection ): Rectangle => {
     if ( selection.length === 1 ) {
@@ -57,6 +59,26 @@ export const scaleSelection = ( selection: Selection, scale: number ): Selection
     return selection.map(( shape: Shape ) => scaleShape( shape, scale ));
 };
 
+/**
+ * Maps selection coordinates by independent horizontal and vertical scales.
+ * Unlike scaleSelection(), this scales relative to the document origin so a
+ * selection follows a non-uniform Document resize together with layer content.
+ */
+export const scaleSelectionAxes = ( selection: Selection, scaleX: number, scaleY: number ): Selection => {
+    return selection.map(( shape: Shape ) => shape.map(({ x, y }) => ({
+        x: x * scaleX,
+        y: y * scaleY,
+    })));
+};
+
+/**
+ * Moves all selection coordinates by the same offset used to reposition layers
+ * when resizing the Canvas with a content alignment.
+ */
+export const translateSelection = ( selection: Selection, deltaX: number, deltaY: number ): Selection => {
+    return selection.map(( shape: Shape ) => translatePoints( shape, deltaX, deltaY ));
+};
+
 export const getLastShape = ( selection: Selection ): Shape => {
     return selection[ selection.length - 1 ];
 };
@@ -70,4 +92,5 @@ export const syncSelection = ( store: Store<BitMapperyState> ): void => {
     if ( getters.activeLayer ) {
         getRendererForLayer( getters.activeLayer )?.setSelection( getters.activeDocument );
     }
+    getCanvasInstance()?.interactionPane?.setSelection( getters.activeDocument?.activeSelection ?? [] );
 };
